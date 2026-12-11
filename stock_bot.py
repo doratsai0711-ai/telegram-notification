@@ -7,9 +7,9 @@ import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-# ==============================
-# 基本設定
-# ==============================
+# =====================================
+# 1. 基本設定
+# =====================================
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -28,17 +28,18 @@ STOCKS = {
     "00403A.TW": "主動統一升級50",
     "009820.TW": "元大納斯達克精選",
     "00981A.TW": "主動統一台股增長",
-    "00687B.TW": "國泰20年美債",
-    "00937B.TW": "群益ESG投等債20+",
+    "00687B.TWO": "國泰20年美債",
+    "00937B.TWO": "群益ESG投等債20+",
     "00881.TW": "國泰台灣5G+",
 }
 
 
-# ==============================
-# Telegram 發送
-# ==============================
+# =====================================
+# 2. Telegram 發送功能
+# =====================================
 
 def send_telegram(message):
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
     data = urllib.parse.urlencode({
@@ -50,7 +51,9 @@ def send_telegram(message):
 
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            result = json.loads(
+                response.read().decode("utf-8")
+            )
 
         if not result.get("ok"):
             raise RuntimeError(result)
@@ -62,42 +65,54 @@ def send_telegram(message):
         raise
 
 
-# ==============================
-# 取得 Yahoo Finance 行情
-# ==============================
+# =====================================
+# 3. 取得 Yahoo Finance 行情
+# =====================================
 
 def get_stock_data(symbol):
+
+    encoded_symbol = urllib.parse.quote(symbol, safe="")
+
     url = (
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-        "?range=6mo&interval=1d"
+        f"https://query1.finance.yahoo.com/v8/finance/chart/"
+        f"{encoded_symbol}?range=6mo&interval=1d"
     )
 
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0"}
+        headers={
+            "User-Agent": "Mozilla/5.0"
+        }
     )
 
     with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.loads(response.read().decode("utf-8"))
 
-    result = data["chart"]["result"]
+        data = json.loads(
+            response.read().decode("utf-8")
+        )
 
-    if not result:
-        raise ValueError("查無行情資料")
+    chart = data.get("chart", {})
+    results = chart.get("result")
 
-    stock = result[0]
-    meta = stock["meta"]
+    if not results:
+        error = chart.get("error")
+        raise ValueError(f"查無行情資料：{error}")
 
+    stock = results[0]
+
+    meta = stock.get("meta", {})
     timestamps = stock.get("timestamp", [])
+
     quote = stock["indicators"]["quote"][0]
     closes = quote.get("close", [])
 
     today = datetime.now(TZ).date()
 
-    # 排除今天尚未收盤的日線資料
+    # 只使用已完成的日線資料計算技術指標
     completed_closes = []
 
     for timestamp, close in zip(timestamps, closes):
+
         if close is None:
             continue
 
@@ -109,8 +124,9 @@ def get_stock_data(symbol):
             completed_closes.append(float(close))
 
     if len(completed_closes) < 60:
-        raise ValueError("歷史資料不足，無法計算完整均線")
+        raise ValueError("歷史資料不足60個交易日")
 
+    # 取得目前行情
     price = meta.get("regularMarketPrice")
 
     if price is None:
@@ -130,11 +146,20 @@ def get_stock_data(symbol):
     change = price - previous_close
     change_pct = change / previous_close * 100
 
+    # =================================
+    # 均線計算
+    # =================================
+
     ma5 = sum(completed_closes[-5:]) / 5
+
     ma20 = sum(completed_closes[-20:]) / 20
+
     ma60 = sum(completed_closes[-60:]) / 60
 
+    # =================================
     # RSI 14 計算
+    # =================================
+
     differences = [
         completed_closes[i] - completed_closes[i - 1]
         for i in range(1, len(completed_closes))
@@ -143,15 +168,21 @@ def get_stock_data(symbol):
     recent = differences[-14:]
 
     gains = [x for x in recent if x > 0]
+
     losses = [-x for x in recent if x < 0]
 
     avg_gain = sum(gains) / 14
+
     avg_loss = sum(losses) / 14
 
     if avg_loss == 0:
+
         rsi = 100 if avg_gain > 0 else 50
+
     else:
+
         rs = avg_gain / avg_loss
+
         rsi = 100 - (100 / (1 + rs))
 
     return {
@@ -165,77 +196,102 @@ def get_stock_data(symbol):
     }
 
 
-# ==============================
-# 判斷趨勢與訊號
-# ==============================
+# =====================================
+# 4. 買賣訊號判斷
+# =====================================
 
 def analyze_stock(data):
+
     price = data["price"]
+
     ma5 = data["ma5"]
+
     ma20 = data["ma20"]
+
     ma60 = data["ma60"]
+
     rsi = data["rsi"]
+
     change_pct = data["change_pct"]
 
     reasons = []
 
+    # 均線趨勢
     if ma5 > ma20 > ma60 and price > ma20:
+
         signal = "偏多觀察"
+
         reasons.append("均線呈多頭排列")
 
     elif ma5 < ma20 < ma60 and price < ma20:
+
         signal = "偏空觀察"
+
         reasons.append("均線呈空頭排列")
 
     else:
+
         signal = "中性觀望"
+
         reasons.append("均線方向尚未一致")
 
+    # RSI 判斷
     if rsi >= 70:
+
         reasons.append("RSI 過熱")
 
     elif rsi <= 30:
+
         reasons.append("RSI 可能超賣")
 
+    # 漲跌幅判斷
     if change_pct >= 2:
-        reasons.append("盤中漲幅達 2%")
+
+        reasons.append("盤中漲幅達2%")
 
     elif change_pct <= -2:
-        reasons.append("盤中跌幅達 2%")
+
+        reasons.append("盤中跌幅達2%")
 
     return signal, reasons
 
 
-# ==============================
-# 主程式
-# ==============================
+# =====================================
+# 5. 主程式
+# =====================================
 
 def main():
+
     now = datetime.now(TZ)
 
     message = [
-        "📊 台股盤中觀察通知",
+        "台股盤中觀察通知",
         f"日期：{now.strftime('%Y/%m/%d')}",
         f"時間：{now.strftime('%H:%M')}",
         "━━━━━━━━━━━━━━"
     ]
 
     success_count = 0
+
     fail_count = 0
 
     for symbol, name in STOCKS.items():
 
         try:
+
             data = get_stock_data(symbol)
 
             signal, reasons = analyze_stock(data)
 
             arrow = "🔺" if data["change"] >= 0 else "🔻"
 
+            code = symbol.split(".")[0]
+
             message.append(
-                f"\n【{name}（{symbol.replace('.TW', '')}）】\n"
+                f"\n【{name}（{code}）】\n"
                 f"價格：{data['price']:.2f}\n"
-                f"漲跌：{arrow} {data['change']:+.2f} "
+                f"漲跌：{arrow} "
+                f"{data['change']:+.2f} "
                 f"（{data['change_pct']:+.2f}%）\n"
                 f"MA5：{data['ma5']:.2f}｜"
                 f"MA20：{data['ma20']:.2f}｜"
@@ -247,27 +303,44 @@ def main():
 
             success_count += 1
 
+            print(f"{code} 行情取得成功")
+
         except Exception as e:
+
+            code = symbol.split(".")[0]
+
             message.append(
-                f"\n【{name}（{symbol.replace('.TW', '')}）】\n"
-                f"⚠️ 行情取得失敗：{str(e)[:100]}"
+                f"\n【{name}（{code}）】\n"
+                f"行情取得失敗：{str(e)[:100]}"
             )
+
             fail_count += 1
+
+            print(f"{code} 行情取得失敗：{e}")
 
         time.sleep(0.4)
 
+    # =================================
+    # 6. 結果統計與發送
+    # =================================
+
     message.append(
         "\n━━━━━━━━━━━━━━\n"
-        f"成功：{success_count} 檔｜失敗：{fail_count} 檔\n"
-        "提醒：以上為盤中技術指標觀察，不構成投資建議。"
+        f"成功：{success_count} 檔\n"
+        f"失敗：{fail_count} 檔\n"
+        "以上為技術指標觀察，不構成投資建議。"
     )
 
-    # Telegram 單則訊息長度限制，分段發送
     full_message = "\n".join(message)
+
+    # Telegram 單則訊息分段發送
     max_length = 3500
 
     for start in range(0, len(full_message), max_length):
-        send_telegram(full_message[start:start + max_length])
+
+        send_telegram(
+            full_message[start:start + max_length]
+        )
 
 
 if __name__ == "__main__":
