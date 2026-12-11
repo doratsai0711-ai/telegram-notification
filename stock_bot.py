@@ -16,17 +16,12 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 
-# 一般漲跌幅警示
 NORMAL_CHANGE = 2.0
-
-# 大幅漲跌幅警示
 EXTREME_CHANGE = 5.0
 
-# 成交量警示門檻
 VOLUME_ALERT = 1.5
 VOLUME_EXTREME = 2.0
 
-# 警示紀錄檔案
 STATE_FILE = "stock_alert_state.json"
 
 # ==================================================
@@ -51,12 +46,8 @@ STOCKS = {
 }
 
 # ==================================================
-# 個別價格警示設定
-# target：目標價，股價達到或高於此價格時提醒
-# stop：下跌警戒價，股價低於或等於此價格時提醒
-#
-# None 代表尚未設定，不會觸發個別價格警示。
-# 之後只需要修改這裡，不需要修改其他程式。
+# 個別價格警示
+# None 代表尚未設定
 # ==================================================
 
 PRICE_ALERTS = {
@@ -76,6 +67,7 @@ PRICE_ALERTS = {
     "00881.TW": {"target": None, "stop": None},
 }
 
+
 # ==================================================
 # 網路請求
 # ==================================================
@@ -83,9 +75,7 @@ PRICE_ALERTS = {
 def get_json(url):
     request = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "Mozilla/5.0"
-        }
+        headers={"User-Agent": "Mozilla/5.0"}
     )
 
     with urllib.request.urlopen(request, timeout=20) as response:
@@ -98,10 +88,13 @@ def get_json(url):
 
 def send_telegram(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        raise RuntimeError("缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID")
+        raise RuntimeError(
+            "缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID"
+        )
 
     url = (
-        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        f"https://api.telegram.org/bot"
+        f"{TELEGRAM_BOT_TOKEN}/sendMessage"
     )
 
     data = urllib.parse.urlencode({
@@ -201,7 +194,6 @@ def get_daily_data(symbol):
     )
 
     data = get_json(url)
-
     result = data["chart"]["result"]
 
     if not result:
@@ -209,7 +201,6 @@ def get_daily_data(symbol):
 
     stock = result[0]
     meta = stock["meta"]
-
     quote = stock["indicators"]["quote"][0]
 
     closes = [
@@ -219,7 +210,7 @@ def get_daily_data(symbol):
     ]
 
     if len(closes) < 60:
-        raise RuntimeError("每日歷史資料不足，無法計算完整技術指標")
+        raise RuntimeError("每日歷史資料不足")
 
     current_price = meta.get("regularMarketPrice")
 
@@ -241,20 +232,15 @@ def get_daily_data(symbol):
     change = current_price - previous_close
     change_percent = change / previous_close * 100
 
-    ma5 = moving_average(closes, 5)
-    ma20 = moving_average(closes, 20)
-    ma60 = moving_average(closes, 60)
-    rsi = calculate_rsi(closes, 14)
-
     return {
         "price": current_price,
         "previous_close": previous_close,
         "change": change,
         "change_percent": change_percent,
-        "ma5": ma5,
-        "ma20": ma20,
-        "ma60": ma60,
-        "rsi": rsi,
+        "ma5": moving_average(closes, 5),
+        "ma20": moving_average(closes, 20),
+        "ma60": moving_average(closes, 60),
+        "rsi": calculate_rsi(closes, 14),
     }
 
 
@@ -364,9 +350,11 @@ def get_signal(data):
     if ma5 > ma20 > ma60 and price > ma20:
         signal = "偏多觀察"
         reasons.append("均線呈多頭排列")
+
     elif ma5 < ma20 < ma60 and price < ma20:
         signal = "偏空觀察"
         reasons.append("均線呈空頭排列")
+
     else:
         signal = "中性觀望"
         reasons.append("均線尚未形成明確方向")
@@ -374,11 +362,13 @@ def get_signal(data):
     if rsi is not None:
         if rsi >= 70:
             reasons.append("RSI偏高，注意短線過熱")
+
         elif rsi <= 30:
             reasons.append("RSI偏低，留意可能超賣")
 
     if data["change_percent"] >= NORMAL_CHANGE:
         reasons.append("當日漲幅達一般警示門檻")
+
     elif data["change_percent"] <= -NORMAL_CHANGE:
         reasons.append("當日跌幅達一般警示門檻")
 
@@ -396,6 +386,7 @@ def load_state():
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as file:
             return json.load(file)
+
     except (json.JSONDecodeError, OSError):
         return {}
 
@@ -410,7 +401,14 @@ def save_state(state):
         )
 
 
-def check_event(state, key, condition, reset_condition, message, alerts):
+def check_event(
+    state,
+    key,
+    condition,
+    reset_condition,
+    message,
+    alerts
+):
     active = state.get(key, False)
 
     if condition and not active:
@@ -422,7 +420,7 @@ def check_event(state, key, condition, reset_condition, message, alerts):
 
 
 # ==================================================
-# 漲跌幅及個股價格警示
+# 漲跌幅及個別價格警示
 # ==================================================
 
 def check_price_alerts(symbol, name, data, state):
@@ -431,7 +429,6 @@ def check_price_alerts(symbol, name, data, state):
     change_percent = data["change_percent"]
     price = data["price"]
 
-    # 一般上漲 +2%
     check_event(
         state,
         f"{symbol}_up_2",
@@ -441,7 +438,6 @@ def check_price_alerts(symbol, name, data, state):
         alerts
     )
 
-    # 一般下跌 -2%
     check_event(
         state,
         f"{symbol}_down_2",
@@ -451,7 +447,6 @@ def check_price_alerts(symbol, name, data, state):
         alerts
     )
 
-    # 大幅上漲 +5%
     check_event(
         state,
         f"{symbol}_up_5",
@@ -461,7 +456,6 @@ def check_price_alerts(symbol, name, data, state):
         alerts
     )
 
-    # 大幅下跌 -5%
     check_event(
         state,
         f"{symbol}_down_5",
@@ -471,7 +465,6 @@ def check_price_alerts(symbol, name, data, state):
         alerts
     )
 
-    # 個別目標價與下跌警戒價
     settings = PRICE_ALERTS.get(
         symbol,
         {"target": None, "stop": None}
@@ -486,7 +479,7 @@ def check_price_alerts(symbol, name, data, state):
             f"{symbol}_target",
             price >= target,
             price < target,
-            f"已達個股目標價：{format_price(price)} ≥ {format_price(target)}",
+            f"已達目標價：{format_price(price)} ≥ {format_price(target)}",
             alerts
         )
 
@@ -496,11 +489,168 @@ def check_price_alerts(symbol, name, data, state):
             f"{symbol}_stop",
             price <= stop,
             price > stop,
-            f"已達個股下跌警戒價：{format_price(price)} ≤ {format_price(stop)}",
+            f"已達下跌警戒價：{format_price(price)} ≤ {format_price(stop)}",
             alerts
         )
 
     return alerts
+
+
+# ==================================================
+# 每日市場總覽：漲跌幅、成交量、重點觀察排行
+# ==================================================
+
+def build_market_summary(results):
+    lines = [
+        "【每日市場總覽】",
+        f"監控成功：{len(results)} / {len(STOCKS)} 檔",
+        "排行依目前取得的行情資料計算。",
+        "",
+    ]
+
+    if not results:
+        lines.append("目前沒有可供排行的行情資料。")
+        return "\n".join(lines)
+
+    # 漲幅前三名
+    gainers = sorted(
+        results,
+        key=lambda item: item["data"]["change_percent"],
+        reverse=True
+    )[:3]
+
+    lines.append("【漲幅前三名】")
+
+    for index, item in enumerate(gainers, start=1):
+        data = item["data"]
+
+        lines.append(
+            f"{index}. {item['name']} "
+            f"({item['symbol']})："
+            f"{data['change_percent']:+.2f}%"
+        )
+
+    lines.append("")
+
+    # 跌幅前三名
+    losers = sorted(
+        results,
+        key=lambda item: item["data"]["change_percent"]
+    )[:3]
+
+    lines.append("【跌幅前三名】")
+
+    for index, item in enumerate(losers, start=1):
+        data = item["data"]
+
+        lines.append(
+            f"{index}. {item['name']} "
+            f"({item['symbol']})："
+            f"{data['change_percent']:+.2f}%"
+        )
+
+    lines.append("")
+
+    # 成交量異常排行
+    volume_items = [
+        item for item in results
+        if item["volume"] is not None
+        and item["volume"]["ratio"] >= VOLUME_ALERT
+    ]
+
+    volume_items.sort(
+        key=lambda item: item["volume"]["ratio"],
+        reverse=True
+    )
+
+    lines.append("【成交量異常排行】")
+
+    if volume_items:
+        for index, item in enumerate(volume_items, start=1):
+            ratio = item["volume"]["ratio"]
+
+            if ratio >= VOLUME_EXTREME:
+                status = "嚴重放大"
+            else:
+                status = "明顯放大"
+
+            lines.append(
+                f"{index}. {item['name']} "
+                f"({item['symbol']})："
+                f"{ratio:.2f}倍｜{status}"
+            )
+    else:
+        lines.append("目前沒有標的達到 1.5 倍成交量警示。")
+
+    lines.append("")
+
+    # 重點觀察清單
+    observations = []
+
+    for item in results:
+        data = item["data"]
+        volume = item["volume"]
+        signal = item["signal"]
+
+        reasons = []
+
+        if abs(data["change_percent"]) >= NORMAL_CHANGE:
+            reasons.append(
+                f"漲跌幅 {data['change_percent']:+.2f}%"
+            )
+
+        if volume and volume["ratio"] >= VOLUME_ALERT:
+            reasons.append(
+                f"成交量 {volume['ratio']:.2f}倍"
+            )
+
+        if data["rsi"] is not None:
+            if data["rsi"] >= 70:
+                reasons.append("RSI偏高")
+
+            elif data["rsi"] <= 30:
+                reasons.append("RSI偏低")
+
+        if signal == "偏多觀察":
+            reasons.append("均線偏多")
+
+        elif signal == "偏空觀察":
+            reasons.append("均線偏空")
+
+        if reasons:
+            observations.append({
+                "name": item["name"],
+                "symbol": item["symbol"],
+                "reasons": reasons,
+                "score": len(reasons),
+            })
+
+    observations.sort(
+        key=lambda item: item["score"],
+        reverse=True
+    )
+
+    lines.append("【重點觀察清單】")
+
+    if observations:
+        for item in observations[:8]:
+            lines.append(
+                f"・{item['name']} ({item['symbol']})"
+            )
+
+            for reason in item["reasons"]:
+                lines.append(f"  - {reason}")
+
+    else:
+        lines.append("目前沒有符合重點觀察條件的標的。")
+
+    lines.append("")
+    lines.append(
+        "提醒：排行與觀察清單僅供行情追蹤，"
+        "不代表買進或賣出建議。"
+    )
+
+    return "\n".join(lines)
 
 
 # ==================================================
@@ -514,12 +664,16 @@ def build_stock_message(symbol, name, data, volume_data):
 
     if change_percent >= EXTREME_CHANGE:
         movement = "大幅上漲警示"
+
     elif change_percent <= -EXTREME_CHANGE:
         movement = "大幅下跌警示"
+
     elif change_percent >= NORMAL_CHANGE:
         movement = "一般上漲警示"
+
     elif change_percent <= -NORMAL_CHANGE:
         movement = "一般下跌警示"
+
     else:
         movement = "漲跌幅正常"
 
@@ -528,8 +682,10 @@ def build_stock_message(symbol, name, data, volume_data):
 
         if ratio >= VOLUME_EXTREME:
             volume_status = "成交量嚴重異常"
+
         elif ratio >= VOLUME_ALERT:
             volume_status = "成交量放大"
+
         else:
             volume_status = "量能正常"
 
@@ -541,6 +697,7 @@ def build_stock_message(symbol, name, data, volume_data):
             f"比較時間：{volume_data['comparison_time']}\n"
             f"比較天數：{volume_data['sample_count']}天"
         )
+
     else:
         volume_text = "成交量資料暫時無法比較"
 
@@ -575,7 +732,8 @@ def build_stock_message(symbol, name, data, volume_data):
         f"【{name}（{symbol}）】\n"
         f"目前價格：{format_price(data['price'])}\n"
         f"前一收盤：{format_price(data['previous_close'])}\n"
-        f"漲跌：{data['change']:+.2f}（{change_percent:+.2f}%）\n"
+        f"漲跌：{data['change']:+.2f} "
+        f"（{change_percent:+.2f}%）\n"
         f"漲跌幅狀態：{movement}\n"
         f"MA5：{format_price(data['ma5'])}\n"
         f"MA20：{format_price(data['ma20'])}\n"
@@ -610,6 +768,7 @@ def main():
     ]
 
     triggered_alerts = []
+    successful_results = []
 
     success_count = 0
     error_count = 0
@@ -620,9 +779,23 @@ def main():
 
             try:
                 volume_data = get_intraday_volume(symbol)
+
             except Exception as error:
-                print(f"{symbol} 成交量資料取得失敗：{error}")
+                print(
+                    f"{symbol} 成交量資料取得失敗：{error}"
+                )
                 volume_data = None
+
+            signal, reasons = get_signal(daily_data)
+
+            successful_results.append({
+                "symbol": symbol,
+                "name": name,
+                "data": daily_data,
+                "volume": volume_data,
+                "signal": signal,
+                "reasons": reasons,
+            })
 
             messages.append(
                 build_stock_message(
@@ -643,30 +816,39 @@ def main():
             for alert in new_alerts:
                 triggered_alerts.append(
                     f"【{name}（{symbol}）】\n"
-                    f"目前價格：{format_price(daily_data['price'])}\n"
+                    f"目前價格："
+                    f"{format_price(daily_data['price'])}\n"
                     f"{alert}"
                 )
 
+            # 成交量 1.5 倍警示
             if volume_data:
                 ratio = volume_data["ratio"]
 
-                volume_key = f"{symbol}_volume"
-                volume_active = state.get(volume_key, False)
+                check_event(
+                    state,
+                    f"{symbol}_volume_15",
+                    ratio >= VOLUME_ALERT,
+                    ratio < VOLUME_ALERT,
+                    f"成交量放大：{ratio:.2f}倍",
+                    triggered_alerts
+                )
 
-                if ratio >= VOLUME_EXTREME and not volume_active:
-                    triggered_alerts.append(
-                        f"【{name}（{symbol}）】\n"
-                        f"成交量嚴重異常：{ratio:.2f}倍"
-                    )
-                    state[volume_key] = True
-
-                elif ratio < VOLUME_ALERT:
-                    state[volume_key] = False
+                # 成交量 2 倍警示
+                check_event(
+                    state,
+                    f"{symbol}_volume_20",
+                    ratio >= VOLUME_EXTREME,
+                    ratio < VOLUME_EXTREME,
+                    f"成交量嚴重異常：{ratio:.2f}倍",
+                    triggered_alerts
+                )
 
             success_count += 1
 
         except Exception as error:
             error_count += 1
+
             print(f"{symbol} 資料取得失敗：{error}")
 
             messages.append(
@@ -675,6 +857,16 @@ def main():
             )
 
         time.sleep(0.5)
+
+    # 插入每日市場總覽
+    market_summary = build_market_summary(
+        successful_results
+    )
+
+    messages.insert(
+        5,
+        market_summary
+    )
 
     messages.append("------------------------------")
     messages.append(
@@ -687,7 +879,7 @@ def main():
     # 傳送新觸發的警示
     if triggered_alerts:
         alert_message = (
-            "台股價格警示通知\n"
+            "台股異常警示通知\n"
             f"更新時間：{report_time}\n"
             "------------------------------\n\n"
             + "\n\n".join(triggered_alerts)
@@ -695,7 +887,7 @@ def main():
 
         send_long_message(alert_message)
 
-    # 保存警示狀態，避免重複通知
+    # 保存警示狀態
     save_state(state)
 
     print("台股通知執行完成")
