@@ -4,8 +4,9 @@ import json
 import time
 import urllib.request
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, time as dt_time
 from zoneinfo import ZoneInfo
+from collections import defaultdict
 
 # =====================================
 # 1. 基本設定
@@ -35,7 +36,37 @@ STOCKS = {
 
 
 # =====================================
-# 2. Telegram 發送功能
+# 2. 通用 Yahoo Finance API
+# =====================================
+
+def yahoo_request(symbol, params):
+
+    encoded_symbol = urllib.parse.quote(symbol, safe="")
+
+    url = (
+        f"https://query1.finance.yahoo.com/v8/finance/chart/"
+        f"{encoded_symbol}?{urllib.parse.urlencode(params)}"
+    )
+
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0"}
+    )
+
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+
+    chart = data.get("chart", {})
+    results = chart.get("result")
+
+    if not results:
+        raise ValueError(f"Yahoo Finance 查無資料：{chart.get('error')}")
+
+    return results[0]
+
+
+# =====================================
+# 3. Telegram 發送
 # =====================================
 
 def send_telegram(message):
@@ -49,56 +80,28 @@ def send_telegram(message):
 
     request = urllib.request.Request(url, data=data)
 
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            result = json.loads(
-                response.read().decode("utf-8")
-            )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        result = json.loads(response.read().decode("utf-8"))
 
-        if not result.get("ok"):
-            raise RuntimeError(result)
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram 發送失敗：{result}")
 
-        print("Telegram 發送成功")
-
-    except Exception as e:
-        print(f"Telegram 發送失敗：{e}")
-        raise
+    print("Telegram 發送成功")
 
 
 # =====================================
-# 3. 取得 Yahoo Finance 行情
+# 4. 取得價格及技術指標
 # =====================================
 
 def get_stock_data(symbol):
 
-    encoded_symbol = urllib.parse.quote(symbol, safe="")
-
-    url = (
-        f"https://query1.finance.yahoo.com/v8/finance/chart/"
-        f"{encoded_symbol}?range=6mo&interval=1d"
-    )
-
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0"
+    stock = yahoo_request(
+        symbol,
+        {
+            "range": "6mo",
+            "interval": "1d"
         }
     )
-
-    with urllib.request.urlopen(request, timeout=30) as response:
-
-        data = json.loads(
-            response.read().decode("utf-8")
-        )
-
-    chart = data.get("chart", {})
-    results = chart.get("result")
-
-    if not results:
-        error = chart.get("error")
-        raise ValueError(f"查無行情資料：{error}")
-
-    stock = results[0]
 
     meta = stock.get("meta", {})
     timestamps = stock.get("timestamp", [])
@@ -108,7 +111,6 @@ def get_stock_data(symbol):
 
     today = datetime.now(TZ).date()
 
-    # 只使用已完成的日線資料計算技術指標
     completed_closes = []
 
     for timestamp, close in zip(timestamps, closes):
@@ -126,19 +128,15 @@ def get_stock_data(symbol):
     if len(completed_closes) < 60:
         raise ValueError("歷史資料不足60個交易日")
 
-    # 取得目前行情
     price = meta.get("regularMarketPrice")
-
-    if price is None:
-        raise ValueError("無法取得目前價格")
 
     previous_close = (
         meta.get("chartPreviousClose")
         or meta.get("previousClose")
     )
 
-    if not previous_close:
-        raise ValueError("無法取得前一交易日收盤價")
+    if price is None or previous_close is None:
+        raise ValueError("無法取得目前價格或前收盤價")
 
     price = float(price)
     previous_close = float(previous_close)
@@ -146,20 +144,11 @@ def get_stock_data(symbol):
     change = price - previous_close
     change_pct = change / previous_close * 100
 
-    # =================================
-    # 均線計算
-    # =================================
-
     ma5 = sum(completed_closes[-5:]) / 5
-
     ma20 = sum(completed_closes[-20:]) / 20
-
     ma60 = sum(completed_closes[-60:]) / 60
 
-    # =================================
-    # RSI 14 計算
-    # =================================
-
+    # RSI 14
     differences = [
         completed_closes[i] - completed_closes[i - 1]
         for i in range(1, len(completed_closes))
@@ -168,21 +157,15 @@ def get_stock_data(symbol):
     recent = differences[-14:]
 
     gains = [x for x in recent if x > 0]
-
     losses = [-x for x in recent if x < 0]
 
     avg_gain = sum(gains) / 14
-
     avg_loss = sum(losses) / 14
 
     if avg_loss == 0:
-
         rsi = 100 if avg_gain > 0 else 50
-
     else:
-
         rs = avg_gain / avg_loss
-
         rsi = 100 - (100 / (1 + rs))
 
     return {
@@ -197,67 +180,171 @@ def get_stock_data(symbol):
 
 
 # =====================================
-# 4. 買賣訊號判斷
+# 5. 盤中成交量異常判斷
+# =====================================
+
+def get_intraday_volume(symbol):
+
+    now = datetime.now(TZ)
+    today = now.date()
+
+    stock = yahoo_request(
+        symbol,
+        {
+            "range": "10d",
+            "interval": "5m"
+        }
+    )
+
+    timestamps = stock.get("timestamp", [])
+    quote = stock["indicators"]["quote"][0]
+    volumes = quote.get("volume", [])
+
+    # 將成交量依照台灣日期分組
+    daily_bars = defaultdict(list)
+
+    for timestamp, volume in zip(timestamps, volumes):
+
+        if volume is None:
+            continue
+
+        bar_time = datetime.fromtimestamp(
+            timestamp, TZ
+        )
+
+        # 排除非交易時段
+        if not (
+            dt_time(9, 0) <= bar_time.time() <= dt_time(13, 30)
+        ):
+            continue
+
+        # 排除尚未發生的時間
+        if bar_time > now:
+            continue
+
+        daily_bars[bar_time.date()].append({
+            "time": bar_time.time(),
+            "volume": int(volume)
+        })
+
+    # 今天必須有盤中資料
+    if today not in daily_bars:
+        raise ValueError("目前沒有取得今日盤中成交量")
+
+    today_bars = daily_bars[today]
+
+    # 以今天最後一筆有效資料的時間作為比較截止點
+    cutoff_time = max(
+        bar["time"] for bar in today_bars
+    )
+
+    current_volume = sum(
+        bar["volume"]
+        for bar in today_bars
+        if bar["time"] <= cutoff_time
+    )
+
+    # 找出過去交易日相同時段的累積成交量
+    previous_dates = sorted(
+        [
+            date for date in daily_bars
+            if date < today
+        ],
+        reverse=True
+    )[:5]
+
+    previous_volumes = []
+
+    for date in previous_dates:
+
+        bars = daily_bars[date]
+
+        same_period_volume = sum(
+            bar["volume"]
+            for bar in bars
+            if bar["time"] <= cutoff_time
+        )
+
+        if same_period_volume > 0:
+            previous_volumes.append(same_period_volume)
+
+    # 至少需要3個過去交易日才能比較
+    if len(previous_volumes) < 3:
+        raise ValueError("過去相同時段成交量資料不足")
+
+    average_volume = (
+        sum(previous_volumes) / len(previous_volumes)
+    )
+
+    if average_volume <= 0:
+        raise ValueError("平均成交量資料異常")
+
+    ratio = current_volume / average_volume
+
+    if ratio >= 2:
+        status = "成交量嚴重異常"
+    elif ratio >= 1.5:
+        status = "成交量放大"
+    else:
+        status = "量能正常"
+
+    return {
+        "current_volume": current_volume,
+        "average_volume": average_volume,
+        "ratio": ratio,
+        "status": status,
+        "cutoff_time": cutoff_time.strftime("%H:%M"),
+        "sample_days": len(previous_volumes)
+    }
+
+
+# =====================================
+# 6. 技術訊號判斷
 # =====================================
 
 def analyze_stock(data):
 
     price = data["price"]
-
     ma5 = data["ma5"]
-
     ma20 = data["ma20"]
-
     ma60 = data["ma60"]
-
     rsi = data["rsi"]
-
     change_pct = data["change_pct"]
 
     reasons = []
 
-    # 均線趨勢
     if ma5 > ma20 > ma60 and price > ma20:
 
         signal = "偏多觀察"
-
         reasons.append("均線呈多頭排列")
 
     elif ma5 < ma20 < ma60 and price < ma20:
 
         signal = "偏空觀察"
-
         reasons.append("均線呈空頭排列")
 
     else:
 
         signal = "中性觀望"
-
         reasons.append("均線方向尚未一致")
 
-    # RSI 判斷
     if rsi >= 70:
-
         reasons.append("RSI 過熱")
 
     elif rsi <= 30:
-
         reasons.append("RSI 可能超賣")
 
-    # 漲跌幅判斷
     if change_pct >= 2:
-
         reasons.append("盤中漲幅達2%")
 
     elif change_pct <= -2:
-
         reasons.append("盤中跌幅達2%")
 
     return signal, reasons
 
 
 # =====================================
-# 5. 主程式
+# 7. 主程式
 # =====================================
 
 def main():
@@ -272,10 +359,12 @@ def main():
     ]
 
     success_count = 0
-
     fail_count = 0
+    volume_alert_count = 0
 
     for symbol, name in STOCKS.items():
+
+        code = symbol.split(".")[0]
 
         try:
 
@@ -285,7 +374,32 @@ def main():
 
             arrow = "🔺" if data["change"] >= 0 else "🔻"
 
-            code = symbol.split(".")[0]
+            # 成交量獨立判斷，失敗不影響價格資料
+            try:
+
+                volume = get_intraday_volume(symbol)
+
+                volume_text = (
+                    f"盤中累積量："
+                    f"{volume['current_volume']:,}\n"
+                    f"同時段平均量："
+                    f"{volume['average_volume']:,.0f}\n"
+                    f"成交量倍率："
+                    f"{volume['ratio']:.2f}倍\n"
+                    f"量能判斷：{volume['status']}\n"
+                    f"比較時間：截至 {volume['cutoff_time']}\n"
+                    f"比較樣本：過去{volume['sample_days']}個交易日"
+                )
+
+                if volume["ratio"] >= 1.5:
+                    volume_alert_count += 1
+
+            except Exception as volume_error:
+
+                volume_text = (
+                    "成交量判斷：資料暫時無法取得\n"
+                    f"原因：{str(volume_error)[:100]}"
+                )
 
             message.append(
                 f"\n【{name}（{code}）】\n"
@@ -298,7 +412,8 @@ def main():
                 f"MA60：{data['ma60']:.2f}\n"
                 f"RSI(14)：{data['rsi']:.1f}\n"
                 f"訊號：{signal}\n"
-                f"原因：{'、'.join(reasons)}"
+                f"原因：{'、'.join(reasons)}\n"
+                f"{volume_text}"
             )
 
             success_count += 1
@@ -306,8 +421,6 @@ def main():
             print(f"{code} 行情取得成功")
 
         except Exception as e:
-
-            code = symbol.split(".")[0]
 
             message.append(
                 f"\n【{name}（{code}）】\n"
@@ -318,22 +431,21 @@ def main():
 
             print(f"{code} 行情取得失敗：{e}")
 
-        time.sleep(0.4)
-
-    # =================================
-    # 6. 結果統計與發送
-    # =================================
+        time.sleep(0.5)
 
     message.append(
         "\n━━━━━━━━━━━━━━\n"
-        f"成功：{success_count} 檔\n"
-        f"失敗：{fail_count} 檔\n"
+        f"行情成功：{success_count} 檔\n"
+        f"行情失敗：{fail_count} 檔\n"
+        f"成交量異常提醒：{volume_alert_count} 檔\n"
+        "成交量比較採相同盤中時段，"
+        "與過去最多5個交易日比較。\n"
         "以上為技術指標觀察，不構成投資建議。"
     )
 
     full_message = "\n".join(message)
 
-    # Telegram 單則訊息分段發送
+    # Telegram 訊息分段發送
     max_length = 3500
 
     for start in range(0, len(full_message), max_length):
