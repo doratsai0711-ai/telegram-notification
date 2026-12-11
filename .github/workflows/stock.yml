@@ -1,0 +1,27 @@
+
+name: Taiwan Stock Telegram Notification
+
+on:
+  schedule:
+    - cron: "0 3 * * 1-5"
+
+  workflow_dispatch:
+
+jobs:
+  stock-notification:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Taiwan stock bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python stock_bot.py
