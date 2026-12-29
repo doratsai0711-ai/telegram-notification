@@ -55,7 +55,7 @@
   "00687B.TWO_up_2": false,
   "00687B.TWO_down_2": true,
   "00687B.TWO_up_5": false,
-  "00687B.TWO_down_5": false,
+  "00687B.TWO_down_5": true,
   "00687B.TWO_volume": true,
   "00937B.TWO_up_2": false,
   "00937B.TWO_down_2": true,
@@ -90,8 +90,8 @@
   "00981A.TW_volume_20": false,
   "00687B.TWO_volume_15": false,
   "00687B.TWO_volume_20": false,
-  "00937B.TWO_volume_15": false,
-  "00937B.TWO_volume_20": false,
+  "00937B.TWO_volume_15": true,
+  "00937B.TWO_volume_20": true,
   "00881.TW_volume_15": false,
   "00881.TW_volume_20": false
 }
